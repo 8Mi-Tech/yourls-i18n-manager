@@ -8,311 +8,402 @@ Author: 8Mi-Tech
 Author URI: https://8mi.ink
 */
 
-if ( !defined( 'YOURLS_ABSPATH' ) ) die(); // 这是必须的
+if ( !defined( 'YOURLS_ABSPATH' ) ) die();
+
+function i18n_manager_load_languages() {
+    $jsonPath = dirname( __FILE__ ) . '/languages.json';
+    if ( !is_readable( $jsonPath ) ) {
+        return array();
+    }
+    $decoded = json_decode( file_get_contents( $jsonPath ), true );
+    return is_array( $decoded ) ? $decoded : array();
+}
+
+function i18n_manager_is_valid_lang_code( $code, $languages ) {
+    if ( !is_string( $code ) || preg_match( '/^[a-zA-Z0-9_-]+$/', $code ) !== 1 ) {
+        return false;
+    }
+    foreach ( $languages as $item ) {
+        if ( isset( $item['code'] ) && $item['code'] === $code ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function i18n_manager_esc( $value ) {
+    return htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
+}
+
+function i18n_manager_safe_url( $url ) {
+    if ( !is_string( $url ) ) {
+        return '#';
+    }
+    $scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+    if ( filter_var( $url, FILTER_VALIDATE_URL ) === false || !in_array( $scheme, array( 'http', 'https' ), true ) ) {
+        return '#';
+    }
+    return $url;
+}
 
 yourls_add_action( 'plugins_loaded', 'i18n_manager_set_language' );
-function i18n_manager_set_language(){
+function i18n_manager_set_language() {
     global $yourls_locale;
-    $browserLang = current(explode(',', isset($_SERVER['HTTP_ACCEPT_LANGUAGE']) ? $_SERVER['HTTP_ACCEPT_LANGUAGE'] : ''));
-    $json_languages = json_decode( file_get_contents( dirname( __FILE__ ).'/languages.json' ), true );
-    foreach ($json_languages as $json_language) {
-        if (in_array($browserLang, $json_language['aliases'])) {
+    $browserLang = current( explode( ',', isset( $_SERVER['HTTP_ACCEPT_LANGUAGE'] ) ? $_SERVER['HTTP_ACCEPT_LANGUAGE'] : '' ) );
+    $matchedCode = '';
+    $json_languages = i18n_manager_load_languages();
+    foreach ( $json_languages as $json_language ) {
+        if ( isset( $json_language['aliases'] ) && is_array( $json_language['aliases'] ) && in_array( $browserLang, $json_language['aliases'], true ) ) {
             $matchedCode = $json_language['code'];
             break;
         }
     }
-    $langFilePath = YOURLS_ABSPATH . '/user/languages/' . $matchedCode . '.mo';
-    if (file_exists($langFilePath) && is_readable($langFilePath) && (!is_link($langFilePath) || (is_readable(readlink($langFilePath)) && filesize($langFilePath) > 60))) {                
-        // TODO: Here, logic for checking the ".mo" language file needs to be inserted.
-        $yourls_locale = is_link( $langFilePath ) ? pathinfo( readlink( $langFilePath ) )[ 'filename' ] : $matchedCode;
+    if ( $matchedCode !== '' && preg_match( '/^[a-zA-Z0-9_-]+$/', $matchedCode ) === 1 ) {
+        $langFilePath = YOURLS_ABSPATH . '/user/languages/' . $matchedCode . '.mo';
+        if ( file_exists( $langFilePath ) && is_readable( $langFilePath ) && ( !is_link( $langFilePath ) || ( is_readable( readlink( $langFilePath ) ) && filesize( $langFilePath ) > 60 ) ) ) {
+            $yourls_locale = is_link( $langFilePath ) ? pathinfo( readlink( $langFilePath ), PATHINFO_FILENAME ) : $matchedCode;
+        }
     }
-    if (!isset($yourls_locale) or $yourls_locale === '' ) {
+    if ( !isset( $yourls_locale ) || $yourls_locale === '' ) {
         $yourls_locale = 'en_US';
     }
-    define( 'YOURLS_LANG', $yourls_locale);
+    if ( !defined( 'YOURLS_LANG' ) ) {
+        define( 'YOURLS_LANG', $yourls_locale );
+    }
     return $yourls_locale;
 }
 
-// 添加设置页面
 yourls_add_action( 'plugins_loaded', 'i18n_manager_plugin_loaded' );
 function i18n_manager_plugin_loaded() {
-    // define( 'YOURLS_LANG', i18n_manager_set_language());
-    yourls_load_custom_textdomain( 'i18n_manager', dirname( __FILE__ ) . '/languages' ); // 加载自身语言包
-    if ( $_SERVER[ 'REQUEST_METHOD' ] === 'POST' && $_SERVER["QUERY_STRING"] === 'page=i18n-manager' ) { // 检查请求方法是否为 POST
-        i18n_manager_process_request(); // 如果是 POST 请求，执行插件逻辑
+    yourls_load_custom_textdomain( 'i18n_manager', dirname( __FILE__ ) . '/languages' );
+    if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_GET['page'] ) && $_GET['page'] === 'i18n-manager' ) {
+        i18n_manager_process_request();
     } else {
-        yourls_register_plugin_page( 'i18n-manager', yourls__( 'I18N Manager' ,'i18n_manager'), 'i18n_manager_html' ); // 如果不是 POST 请求，注册设置页面
+        yourls_register_plugin_page( 'i18n-manager', yourls__( 'I18N Manager', 'i18n_manager' ), 'i18n_manager_html' );
     }
 }
 
-function i18n_manager_process_request(){
-    if ( isset( $_POST[ 'nonce' ] ) && yourls_verify_nonce( 'i18n-manager' ) ) {
-        ob_start();  // 开始输出缓冲
-        ob_end_clean();  // 清空输出缓冲
-        header('Content-Type: application/json');
+function i18n_manager_rename_file( $lang_code, $old_ext, $new_ext, $languages ) {
+    if ( !i18n_manager_is_valid_lang_code( $lang_code, $languages ) ) {
+        return array( 'success' => false, 'message' => 'Invalid language code' );
+    }
+    $languagesFolderPath = __DIR__ . '/../../languages/';
+    $safeCode = basename( $lang_code );
+    $sourceFile = $languagesFolderPath . $safeCode . '.' . $old_ext;
+    $targetFile = $languagesFolderPath . $safeCode . '.' . $new_ext;
+    if ( !file_exists( $sourceFile ) ) {
+        return array( 'success' => false, 'message' => yourls__( 'Action Failure, Please refresh the page and try again', 'i18n_manager' ) );
+    }
+    if ( rename( $sourceFile, $targetFile ) ) {
+        return array( 'success' => true, 'message' => yourls__( 'Action Success', 'i18n_manager' ), 'refresh' => true );
+    }
+    return array( 'success' => false, 'message' => yourls__( 'Action Failure, Please refresh the page and try again', 'i18n_manager' ) );
+}
 
-        function lang_rename_file($lang_code,$old_prefix, $new_prefix) {
-            $languagesFolderPath = __DIR__.'/../../languages/';
-            $sourceFile = $languagesFolderPath . $lang_code . '.' . $old_prefix;
-            $targetFile = $languagesFolderPath . $lang_code . '.' . $new_prefix;
-            $success = rename($sourceFile, $targetFile);
-            if ($success) {
-                // 文件重命名成功，返回成功的响应
-                $response = array('success' => true, 'message' => yourls__( 'Action Success' ,'i18n_manager'), 'refresh' => true);
-            } else {
-                // 文件重命名失败
-                $response = array('success' => true, 'message' => yourls__( 'Action Failure, Please refresh the page and try again' ,'i18n_manager'));
-            }
-            echo json_encode($response);  // 输出 JSON 数据
-           
+function i18n_manager_find_json( $jsonData, $name, $key ) {
+    foreach ( $jsonData as $item ) {
+        if ( isset( $item['code'] ) && $item['code'] === $name ) {
+            return isset( $item[$key] ) ? $item[$key] : null;
+        }
+    }
+    return null;
+}
+
+function i18n_manager_curl_getfile( $type, $url, $filename = null, $aliases = null ) {
+    if ( !is_string( $url ) || filter_var( $url, FILTER_VALIDATE_URL ) === false || strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) ) !== 'https' ) {
+        return array( 'success' => false, 'result' => false, 'message' => 'Invalid or non-HTTPS download URL' );
+    }
+
+    $languagesFolderPath = __DIR__ . '/../../languages/';
+    $ch = curl_init( $url );
+    curl_setopt( $ch, CURLOPT_RETURNTRANSFER, true );
+    curl_setopt( $ch, CURLOPT_MAXREDIRS, 5 );
+    curl_setopt( $ch, CURLOPT_FOLLOWLOCATION, true );
+    curl_setopt( $ch, CURLOPT_AUTOREFERER, true );
+    curl_setopt( $ch, CURLOPT_CONNECTTIMEOUT, 10 );
+    curl_setopt( $ch, CURLOPT_TIMEOUT, 30 );
+    curl_setopt( $ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS );
+    curl_setopt( $ch, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS );
+    curl_setopt( $ch, CURLOPT_SSL_VERIFYPEER, true );
+    curl_setopt( $ch, CURLOPT_SSL_VERIFYHOST, 2 );
+    curl_setopt( $ch, CURLOPT_USERAGENT, isset( $_SERVER['HTTP_USER_AGENT'] ) ? $_SERVER['HTTP_USER_AGENT'] : 'YOURLS-I18N-Manager/1.1' );
+
+    $fileContent = curl_exec( $ch );
+    $curlErr = curl_errno( $ch ) ? curl_error( $ch ) : '';
+    $httpCode = (int) curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+    curl_close( $ch );
+
+    if ( $curlErr !== '' ) {
+        return array( 'success' => false, 'result' => false, 'message' => yourls__( 'Curl Error', 'i18n_manager' ) . ': ' . $curlErr );
+    }
+    if ( $httpCode !== 200 ) {
+        return array( 'success' => false, 'result' => false, 'message' => 'HTTP Error: ' . $httpCode );
+    }
+    if ( empty( $fileContent ) ) {
+        return array( 'success' => false, 'result' => false, 'message' => 'Downloaded content is empty' );
+    }
+
+    if ( $type === 'update-json' ) {
+        $decoded = json_decode( $fileContent, true );
+        if ( !is_array( $decoded ) ) {
+            return array( 'success' => false, 'result' => false, 'message' => 'Invalid JSON format' );
+        }
+        $path = __DIR__ . '/languages.json';
+        if ( file_put_contents( $path, $fileContent, LOCK_EX ) === false ) {
+            return array( 'success' => false, 'result' => false, 'message' => 'Failed to write languages.json' );
+        }
+        return array( 'success' => true, 'result' => true, 'message' => yourls__( 'Update JSON Complete', 'i18n_manager' ), 'refresh' => true );
+    }
+
+    if ( $type === 'download' ) {
+        if ( !is_string( $filename ) || preg_match( '/^[a-zA-Z0-9_-]+$/', $filename ) !== 1 ) {
+            return array( 'success' => false, 'result' => false, 'message' => 'Invalid filename' );
+        }
+        $safeName = basename( $filename );
+        $pathBase = $languagesFolderPath . $safeName;
+        $path = file_exists( $pathBase . '.disabled' ) ? $pathBase . '.disabled' : $pathBase . '.mo';
+
+        if ( file_put_contents( $path, $fileContent, LOCK_EX ) === false ) {
+            return array( 'success' => false, 'result' => false, 'message' => 'Failed to write language file' );
         }
 
-        function _curl_getfile($type,$url,$finename=null,$aliases=null){
-            $languagesFolderPath = __DIR__.'/../../languages/';
-            $ch = curl_init("$url");// 设置 cURL 选项,先初始化curl
-            // curl_setopt($ch, CURLOPT_URL, $url); // 设置要下载的文件的 URL
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1 ); // 将响应保存到变量而不是直接输出
-            curl_setopt($ch, CURLOPT_MAXREDIRS, 10);  // 设置最大重定向次数
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);  // 启用重定向跟随
-            curl_setopt($ch, CURLOPT_AUTOREFERER, true);  // 设置为 true 以自动设置 Referer 头
-            curl_setopt($ch, CURLOPT_USERAGENT, $_SERVER["user-agent"]);
-            #curl_setopt($ch, CURLOPT_REFERER,_REFERER_);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            $fileContent = curl_exec( $ch ); // 执行 cURL 请求并获取响应
-            // 检查是否有错误发生
-            if ( curl_errno( $ch ) ) {
-                    $response = array('success' => true, "result" => false, 'message' => yourls__( 'Curl Error' ,'i18n_manager').': '.curl_error( $ch ));
-            } else {
-                // 写到文件
-                if (empty($fileContent)) {
-                    $response = array('success' => true, "result" => false, 'message' => '文件内容为空');
-                } else {
-                    if ( $type === 'update-json') {
-                        $path = __DIR__.'/languages.json';
-                        $response = array('success' => true, "result" => true, 'message' => yourls__( 'Update JSON Complete' ,'i18n_manager'), "refresh" => true);
-                    }
-                    if ( $type === 'download') {
-                        $path_ = $languagesFolderPath.$finename;
-                        $path = $path_.'.mo';
-                        if (file_exists($path_ . '.disabled')) {
-                            $path = $path_ . '.disabled';
+        if ( is_array( $aliases ) ) {
+            $originalDir = getcwd();
+            if ( chdir( $languagesFolderPath ) ) {
+                foreach ( $aliases as $alias ) {
+                    if ( is_string( $alias ) && preg_match( '/^[a-zA-Z0-9_-]+$/', $alias ) === 1 && $alias !== $safeName ) {
+                        $aliasFile = basename( $alias ) . '.mo';
+                        if ( !file_exists( $aliasFile ) && !is_link( $aliasFile ) ) {
+                            symlink( $safeName . '.mo', $aliasFile );
                         }
-                        if ($aliases!==null) {
-                            $originalDir = getcwd();
-                            if (chdir($languagesFolderPath)) {
-                                foreach ($aliases as $alias){
-                                    symlink($finename.'.mo', $alias.'.mo');
+                    }
+                }
+                if ( $originalDir !== false ) {
+                    chdir( $originalDir );
+                }
+            }
+        }
+        return array( 'success' => true, 'result' => true, 'message' => yourls__( 'Download/Update Complete', 'i18n_manager' ), 'refresh' => true );
+    }
+
+    return array( 'success' => false, 'result' => false, 'message' => 'Unknown action' );
+}
+
+function i18n_manager_process_request() {
+    if ( function_exists( 'yourls_maybe_require_auth' ) ) {
+        yourls_maybe_require_auth();
+    }
+    if ( isset( $_POST['nonce'] ) && yourls_verify_nonce( 'i18n-manager' ) ) {
+        ob_start();
+        ob_end_clean();
+        header( 'Content-Type: application/json; charset=UTF-8' );
+
+        $json_languages = i18n_manager_load_languages();
+
+        if ( isset( $_POST['enabled'] ) ) {
+            echo json_encode( i18n_manager_rename_file( $_POST['enabled'], 'disabled', 'mo', $json_languages ) );
+            exit;
+        }
+
+        if ( isset( $_POST['disabled'] ) ) {
+            echo json_encode( i18n_manager_rename_file( $_POST['disabled'], 'mo', 'disabled', $json_languages ) );
+            exit;
+        }
+
+        if ( isset( $_POST['download'] ) ) {
+            if ( $_POST['download'] === 'update-all' ) {
+                $languagesFolderPath = __DIR__ . '/../../languages/';
+                $files = scandir( $languagesFolderPath );
+                $count_success = 0;
+                $count_failure = 0;
+                if ( is_array( $files ) ) {
+                    foreach ( $files as $file ) {
+                        if ( $file === '.' || $file === '..' ) {
+                            continue;
+                        }
+                        $fullPath = $languagesFolderPath . $file;
+                        $fileInfo = pathinfo( $file );
+                        if ( isset( $fileInfo['extension'] ) && $fileInfo['extension'] === 'mo' && !is_link( $fullPath ) ) {
+                            $code = $fileInfo['filename'];
+                            if ( i18n_manager_is_valid_lang_code( $code, $json_languages ) ) {
+                                $res = i18n_manager_curl_getfile(
+                                    'download',
+                                    i18n_manager_find_json( $json_languages, $code, 'url' ),
+                                    $code,
+                                    i18n_manager_find_json( $json_languages, $code, 'aliases' )
+                                );
+                                if ( !empty( $res['result'] ) ) {
+                                    $count_success++;
+                                } else {
+                                    $count_failure++;
                                 }
-                                chdir($originalDir);
-                            }    
-                        }
-                        $response = array('success' => true,  "result" => true,  'message' => yourls__( 'Download/Update Complete' ,'i18n_manager'), "refresh" => true);
-                    }
-                    file_put_contents( $path, $fileContent );
-                }
-            }
-            curl_close( $ch ); // 关闭 cURL 资源
-            #console_log(var_dump(curl_getinfo($ch)));
-
-            
-            #if ($response === null or $response === '') { 
-                #$response = array('success' => true,  "result" => false,  'message' => yourls__( 'Unknown Error' ,'i18n_manager'));
-            #}
-            
-            return $response;
-        }
-
-        function _findJSON($jsonData, $name, $string) {
-            foreach ($jsonData as $item) {
-                if ($item['code'] == $name) {
-                    return $item[$string];
-                }
-            }
-            return null; // 如果找不到对应的下载地址
-        }
-
-        if (isset($_POST['enabled'])) {
-            lang_rename_file($_POST['enabled'],'disabled', 'mo');
-        }
-    
-        if (isset($_POST['disabled'])) {
-            lang_rename_file($_POST['disabled'],'mo', 'disabled');
-        }
-        
-        if ( isset( $_POST[ 'download' ] ) ) {
-            $json_languages = json_decode( file_get_contents( dirname( __FILE__ ).'/languages.json' ), true );
-            if ( $_POST[ 'download' ] === 'update-all')  {
-                $languagesFolderPath = __DIR__.'/../../languages/'; // 语言文件夹
-                $files = scandir($languagesFolderPath); // 类似Linux的ls 但是他是数组类型
-                $count_success=0;
-                $count_failure=0;
-                foreach ($files as $file) {
-                    if ($file != '.' && $file != '..') { // 排除当前目录（.）和上级目录（..）
-                        $fileInfo = pathinfo($file); // 使用pathinfo函数获取文件信息
-                        if ($fileInfo['extension'] == 'mo' and is_link($file) == false ) { // 检查文件后缀是否为 ".mo"
-                            // echo $fileInfo['filename']; // 输出去除后缀的文件名
-                            if (_curl_getfile('download',_findJSON($json_languages,$fileInfo['filename'],'url'),$fileInfo['filename'],_findJSON($json_languages,$fileInfo['filename'],'aliases'))['result']){
-                                $count_success++;
-                            } else {
-                                $count_failure++;
                             }
                         }
                     }
                 }
-                echo json_encode(array('success' => true, 'message' => yourls__( 'Update All Language Complete' ,'i18n_manager').', '.yourls__( 'Success' ,'i18n_manager').': '.$count_success.' '.yourls__( 'Error' ,'i18n_manager').': '.$count_failure, "refresh" => true));
-            } else {
-                echo json_encode(_curl_getfile('download', _findJSON($json_languages,$_POST['download'],'url'), $_POST['download'],_findJSON($json_languages,$_POST['download'],'aliases')));  // 输出 JSON 数据
-            }            
+                echo json_encode( array(
+                    'success' => true,
+                    'message' => yourls__( 'Update All Language Complete', 'i18n_manager' ) . ', ' . yourls__( 'Success', 'i18n_manager' ) . ': ' . $count_success . ' ' . yourls__( 'Error', 'i18n_manager' ) . ': ' . $count_failure,
+                    'refresh' => true,
+                ) );
+                exit;
+            }
+
+            $requestedCode = (string) $_POST['download'];
+            if ( !i18n_manager_is_valid_lang_code( $requestedCode, $json_languages ) ) {
+                echo json_encode( array( 'success' => false, 'result' => false, 'message' => 'Invalid language code' ) );
+                exit;
+            }
+
+            echo json_encode( i18n_manager_curl_getfile(
+                'download',
+                i18n_manager_find_json( $json_languages, $requestedCode, 'url' ),
+                $requestedCode,
+                i18n_manager_find_json( $json_languages, $requestedCode, 'aliases' )
+            ) );
+            exit;
         }
 
-        if ( isset( $_POST[ 'update-json' ] )){
-            echo json_encode(_curl_getfile('update-json', 'https://github.com/8Mi-Tech/yourls-i18n-manager/raw/main/languages.json'));
+        if ( isset( $_POST['update-json'] ) ) {
+            echo json_encode( i18n_manager_curl_getfile( 'update-json', 'https://github.com/8Mi-Tech/yourls-i18n-manager/raw/main/languages.json' ) );
+            exit;
         }
-        exit;  // 终止脚本执行，确保只返回 JSON 数据
+
+        echo json_encode( array( 'success' => false, 'message' => 'No valid action specified' ) );
+        exit;
     }
-    
 }
 
-function i18n_manager_html() {  
-    // 设置页面HTML代码
-    $title = yourls__( 'I18N Manager', 'i18n_manager' ).' '.yourls__( 'Settings', 'i18n_manager' );
-    $title_language = yourls__( 'Language', 'i18n_manager' );
-    $current_language = yourls_get_locale();
-    $nonce = yourls_create_nonce( 'i18n-manager' );
-
-    function generateForm($name, $lang, $displayName, $nonce, $url = null) {
-        $Field = '<input type="hidden" name="nonce" value="' . $nonce . '" />';
-        $Field .= '<input type="hidden" name="' . $name . '" value="' . $lang . '" />';
-        if ($name === 'download') {
-            if ($url === '') {
-                return '';
-            }
-        }
-        $submitButton = '<input type="submit" value="' . $displayName . '" class="button" />';
-        return '<form method="post" class="inline-form">' . $Field . $submitButton . '</form>';
+function i18n_manager_generate_form( $name, $lang, $displayName, $nonce, $url = null ) {
+    if ( $name === 'download' && ( $url === '' || $url === null ) ) {
+        return '';
     }
-    $lang_lc=yourls__( 'Language Code', 'i18n_manager' );
-    $lang_ln=yourls__( 'Language Name', 'i18n_manager' );
-    $lang_author=yourls__( 'Authors', 'i18n_manager' );
-    $lang_ac=yourls__( 'Action', 'i18n_manager' );
-    $lang_update_json=yourls__( 'Update JSON', 'i18n_manager');
-    $lang_update_all_lang=yourls__( 'Update All Language', 'i18n_manager');
-    // 使用HEREDOC语法输出HTML表格
+    return '<form method="post" class="inline-form">'
+        . '<input type="hidden" name="nonce" value="' . i18n_manager_esc( $nonce ) . '" />'
+        . '<input type="hidden" name="' . i18n_manager_esc( $name ) . '" value="' . i18n_manager_esc( $lang ) . '" />'
+        . '<input type="submit" value="' . i18n_manager_esc( $displayName ) . '" class="button" />'
+        . '</form>';
+}
+
+function i18n_manager_html() {
+    $title = i18n_manager_esc( yourls__( 'I18N Manager', 'i18n_manager' ) . ' ' . yourls__( 'Settings', 'i18n_manager' ) );
+    $nonce = yourls_create_nonce( 'i18n-manager' );
+    $nonceEsc = i18n_manager_esc( $nonce );
+    $lang_lc = i18n_manager_esc( yourls__( 'Language Code', 'i18n_manager' ) );
+    $lang_ln = i18n_manager_esc( yourls__( 'Language Name', 'i18n_manager' ) );
+    $lang_author = i18n_manager_esc( yourls__( 'Authors', 'i18n_manager' ) );
+    $lang_ac = i18n_manager_esc( yourls__( 'Action', 'i18n_manager' ) );
+    $lang_update_json = i18n_manager_esc( yourls__( 'Update JSON', 'i18n_manager' ) );
+    $lang_update_all_lang = i18n_manager_esc( yourls__( 'Update All Language', 'i18n_manager' ) );
+
     echo <<<HTML
-    <script src="https://code.jquery.com/jquery-3.6.4.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/gh/layui/layui@main/dist/layui.js"></script>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/layui/layui@main/src/css/modules/layer.css">
+    <style>
+    .inline-form { display: inline; margin-right: 4px; }
+    #i18n-toast {
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        z-index: 9999;
+        padding: 10px 16px;
+        border-radius: 6px;
+        color: #fff;
+        font-size: 13px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+        display: none;
+    }
+    #i18n-toast.ok { background: #16a34a; }
+    #i18n-toast.err { background: #dc2626; }
+    </style>
+    <div id="i18n-toast" role="status" aria-live="polite"></div>
     <script>
-    $(document).ready(function() {
-        $('.inline-form').submit(function(e) {
+    (function() {
+        function showToast(msg, ok) {
+            var el = document.getElementById('i18n-toast');
+            el.textContent = msg;
+            el.className = ok ? 'ok' : 'err';
+            el.style.display = 'block';
+        }
+        document.addEventListener('submit', function(e) {
+            var form = e.target;
+            if (!form.classList || !form.classList.contains('inline-form')) return;
             e.preventDefault();
-            var formData = $(this).serialize();
-            $.ajax({
-                type: 'POST',
-                url: 'plugins.php?page=i18n-manager',
-                data: formData,
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success) {
-                        // 成功处理的操作，可以显示提示信息等
-                        layer.msg(response.message, {icon: 1}, function(){
-                            if (response.refresh) {
-                                location.reload();
-                            }
-                        });
-                    } else {
-                        // 处理失败的操作
-                         layer.msg(response.message, {icon: 2});
-                    }
-                },
-                error: function() {
-                    // 请求失败的操作
-                    layer.msg('请求失败', {icon: 5});
+            var btn = form.querySelector('input[type="submit"]');
+            if (btn) btn.disabled = true;
+            fetch('plugins.php?page=i18n-manager', {
+                method: 'POST',
+                body: new URLSearchParams(new FormData(form)),
+                credentials: 'same-origin'
+            })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                showToast(data.message || (data.success ? 'OK' : 'Error'), !!data.success);
+                if (data.refresh) {
+                    setTimeout(function() { location.reload(); }, 800);
                 }
+            })
+            .catch(function() {
+                showToast('Request failed', false);
+            })
+            .finally(function() {
+                if (btn) btn.disabled = false;
             });
         });
-    });
-    </script>   
-    <style>
-    .inline-form { display: inline; }
-    
-@font-face {
-  font-family: 'layui-icon';
-  src: url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.eot');
-  src: url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.eot') format('embedded-opentype'),
-       url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.woff2') format('woff2'),
-       url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.woff') format('woff'),
-       url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.ttf') format('truetype'),
-       url('https://cdn.jsdelivr.net/gh/layui/layui@main/dist/font/iconfont.svg') format('svg');
-}
-
-.layui-icon{
-  font-family:"layui-icon" !important;
-  font-size: 16px;
-  font-style: normal;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-    .layui-icon-success:before{content:"✅"}
-    .layui-icon-error:before{content:"❌"}
-    .layui-icon-face-cry:before{content:"😭"}
-    </style>
+    })();
+    </script>
     <h2>{$title}</h2>
-    <table class = 'form-table'>
+    <table class="form-table">
     <tr>
     <th>{$lang_lc}</th>
     <th>{$lang_ln}</th>
     <th>{$lang_author}</th>
     <td>
     {$lang_ac}
-    <form method="post" class="inline-form"><input type = 'hidden' name = 'nonce' value = "$nonce" /><input type = 'hidden' name = 'update-json' value = 'true'><input type = 'submit' value = '{$lang_update_json}' class = 'button' /></form>
-    <form method="post" class="inline-form"><input type = 'hidden' name = 'nonce' value = "$nonce" /><input type = 'hidden' name = 'download' value = 'update-all'><input type = 'submit' value = '{$lang_update_all_lang}' class = 'button' /></form>
+    <form method="post" class="inline-form"><input type="hidden" name="nonce" value="{$nonceEsc}" /><input type="hidden" name="update-json" value="true"><input type="submit" value="{$lang_update_json}" class="button" /></form>
+    <form method="post" class="inline-form"><input type="hidden" name="nonce" value="{$nonceEsc}" /><input type="hidden" name="download" value="update-all"><input type="submit" value="{$lang_update_all_lang}" class="button" /></form>
     </td>
     </tr>
 HTML;
-    $languages = json_decode( file_get_contents( dirname( __FILE__ ).'/languages.json' ), true );
-    // 循环遍历语言数组并输出表格行
-    foreach ($languages as $language) {
-        $languageCode = $language['code'];
-        $languageName = $language['nickname'];
-        $languageAuthor = $language['author'];
-        $languageRepoURL = $language['repo-url'];
-        // 获取插件文件所在的目录
-        $pluginDirectory = __DIR__;
-        // 构建文件路径
-        $moFilePath = $pluginDirectory . '/../../languages/' . "$languageCode.mo";
-        $disableFilePath = $pluginDirectory . '/../../languages/' . "$languageCode.disabled";
-        // 输出页面
-        echo <<<HTML
-        <tr>
-        <td>{$languageCode}</td>
-        <td>{$languageName}</td>
-        <td><a target="_blank" href="{$languageRepoURL}">{$languageAuthor}</a></td>
-        <td>
-HTML;
-        // 判断文件是否存在并输出对应的表单
-        if (!file_exists($moFilePath) && !file_exists($disableFilePath)) {
-            echo generateForm('download', $language['code'], yourls__( 'Download', 'i18n_manager' ), $nonce, $language['url']);
+
+    $languages = i18n_manager_load_languages();
+    $languagesDir = __DIR__ . '/../../languages/';
+    foreach ( $languages as $language ) {
+        $rawCode = isset( $language['code'] ) ? (string) $language['code'] : '';
+        if ( preg_match( '/^[a-zA-Z0-9_-]+$/', $rawCode ) !== 1 ) {
+            continue;
+        }
+        $languageCode = i18n_manager_esc( $rawCode );
+        $languageName = i18n_manager_esc( isset( $language['nickname'] ) ? $language['nickname'] : '' );
+        $languageAuthor = i18n_manager_esc( isset( $language['author'] ) ? $language['author'] : '' );
+        $languageRepoURL = i18n_manager_esc( i18n_manager_safe_url( isset( $language['repo-url'] ) ? $language['repo-url'] : '' ) );
+        $moFilePath = $languagesDir . $rawCode . '.mo';
+        $disableFilePath = $languagesDir . $rawCode . '.disabled';
+
+        echo "<tr><td>{$languageCode}</td><td>{$languageName}</td>"
+            . "<td><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{$languageRepoURL}\">{$languageAuthor}</a></td><td>";
+
+        $langUrl = isset( $language['url'] ) ? $language['url'] : '';
+        if ( !file_exists( $moFilePath ) && !file_exists( $disableFilePath ) ) {
+            echo i18n_manager_generate_form( 'download', $rawCode, yourls__( 'Download', 'i18n_manager' ), $nonce, $langUrl );
         } else {
-            echo generateForm('download', $language['code'], yourls__( 'Update', 'i18n_manager' ), $nonce, $language['url']);
+            echo i18n_manager_generate_form( 'download', $rawCode, yourls__( 'Update', 'i18n_manager' ), $nonce, $langUrl );
         }
 
-        if (file_exists($moFilePath)) {
-            echo generateForm('disabled', $language['code'], yourls__( 'Disabled', 'i18n_manager' ), $nonce);
-        } elseif (file_exists($disableFilePath)) {
-            echo generateForm('enabled', $language['code'], yourls__( 'Enabled', 'i18n_manager' ), $nonce);
-        }        
-        
+        if ( file_exists( $moFilePath ) ) {
+            echo i18n_manager_generate_form( 'disabled', $rawCode, yourls__( 'Disabled', 'i18n_manager' ), $nonce );
+        } elseif ( file_exists( $disableFilePath ) ) {
+            echo i18n_manager_generate_form( 'enabled', $rawCode, yourls__( 'Enabled', 'i18n_manager' ), $nonce );
+        }
+
         echo '</td></tr>';
     }
-    $websiteLang=yourls_get_locale();
-    $browserLang = current(explode(',', isset($_SERVER['HTTP_ACCEPT_LANGUAGE']) ? $_SERVER['HTTP_ACCEPT_LANGUAGE'] : ''));
-    $lang_tip_browserlang=yourls__( 'Your Browser language', 'i18n_manager' );
-    
-    echo <<< HTML
+
+    $websiteLang = i18n_manager_esc( yourls_get_locale() );
+    $browserLang = i18n_manager_esc( current( explode( ',', isset( $_SERVER['HTTP_ACCEPT_LANGUAGE'] ) ? $_SERVER['HTTP_ACCEPT_LANGUAGE'] : '' ) ) );
+    $lang_tip_browserlang = i18n_manager_esc( yourls__( 'Your Browser language', 'i18n_manager' ) );
+
+    echo <<<HTML
     </table>
-    <p>{$lang_tip_browserlang}: {$browserLang} </p>
+    <p>{$lang_tip_browserlang}: {$browserLang}</p>
     <p>website: {$websiteLang}</p>
 HTML;
 }
-?>
